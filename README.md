@@ -106,7 +106,7 @@ It loads only for requests the router recognises as mail, calendar or similar.
 The computer is the brain. The apps are just windows onto it, so the phone uses almost no battery and needs no Google services.
 
 ### Windows 11: `Dot.exe`
-- One file. Download it from the GitHub Actions artifacts (or from a Release), or build it yourself with `desktop\build_windows.bat`.
+- A zip folder (`Dot-Windows.zip`). Download it from the GitHub Actions artifacts (or from a Release), unzip, and run `Dot.exe`. Or build it yourself with `desktop\build_windows.bat`.
 - Requirements: [Claude Code](https://claude.com/claude-code) installed on the computer and logged in to your subscription.
 - Closing the window doesn't stop Dot. It keeps running in the tray, and right-click → "Start with Windows" launches it automatically.
 - The native title bar is recoloured to the app's colours (Windows 11 DWM), and notifications arrive as Windows toasts.
