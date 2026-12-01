@@ -33,7 +33,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,7 +63,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-enum class Screen { Pair, Home, Chat, Tasks, Approvals, Feed }
+enum class Screen { Pair, Home, Chat, Tasks, Approvals, Feed, Call }
 
 /** Physical keys (digits, call) are routed from the Activity to whichever screen is active. */
 object Keys {
@@ -90,11 +89,13 @@ private fun now() = System.currentTimeMillis() / 1000.0
 /* ================================================================ root */
 
 @Composable
-fun DotApp(prefs: Prefs, api: Api, startVoice: (() -> Unit)?, voiceText: MutableState<String?>) {
+fun DotApp(prefs: Prefs, api: Api, micGranted: Boolean, requestMic: () -> Unit) {
     var screen by remember { mutableStateOf(if (prefs.paired) Screen.Home else Screen.Pair) }
     var state by remember { mutableStateOf(DotState()) }
     val messages = remember { mutableStateListOf<Msg>() }
     var sending by remember { mutableStateOf(false) }
+    var live by remember { mutableStateOf("") }       // the reply as it streams in
+    var doing by remember { mutableStateOf("") }      // what Claude Code is doing right now
     var newTask by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -125,30 +126,34 @@ fun DotApp(prefs: Prefs, api: Api, startVoice: (() -> Unit)?, voiceText: Mutable
         if (t.isEmpty() || sending) return
         messages.add(Msg("user", t, now()))
         sending = true
+        live = ""; doing = ""
         scope.launch {
             try {
-                messages.add(Msg("dot", api.chat(t), now()))
+                var final = ""
+                api.chatStream(t) { e ->
+                    when (e.optString("t")) {
+                        "delta" -> { live += e.optString("text") }
+                        "tool" -> { doing = e.optString("text") }
+                        "done" -> { final = e.optString("reply") }
+                    }
+                }
+                messages.add(Msg("dot", final.ifBlank { live }, now()))
+            } catch (e: AuthError) {
+                prefs.forget(); screen = Screen.Pair
             } catch (e: Exception) {
                 messages.add(Msg("dot", "לא הצלחתי להגיע לדוט. בדוק שהמחשב דולק ושאתה באותה רשת.", now(), error = true))
             } finally {
-                sending = false
+                sending = false; live = ""; doing = ""
                 runCatching { api.state() }.onSuccess { state = it }
             }
         }
-    }
-
-    LaunchedEffect(voiceText.value) {
-        val v = voiceText.value ?: return@LaunchedEffect
-        voiceText.value = null
-        screen = Screen.Chat
-        send(v)
     }
 
     BackHandler(enabled = screen != Screen.Home && screen != Screen.Pair) { screen = Screen.Home; newTask = false }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(Modifier.fillMaxSize().background(C.bg)) {
-            if (screen != Screen.Pair) {
+            if (screen != Screen.Pair && screen != Screen.Call) {
                 Header(state, when (screen) {
                     Screen.Chat -> "שיחה"; Screen.Tasks -> "משימות"; Screen.Approvals -> "אישורים"
                     Screen.Feed -> "יומן"; else -> prefs.name
@@ -157,8 +162,9 @@ fun DotApp(prefs: Prefs, api: Api, startVoice: (() -> Unit)?, voiceText: Mutable
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when (screen) {
                     Screen.Pair -> PairScreen(api) { screen = Screen.Home }
-                    Screen.Home -> HomeScreen(state, prefs, startVoice) { s, nt -> newTask = nt; screen = s }
-                    Screen.Chat -> ChatScreen(messages, sending, ::send)
+                    Screen.Home -> HomeScreen(state, prefs) { s, nt -> newTask = nt; screen = s }
+                    Screen.Chat -> ChatScreen(messages, sending, live, doing, ::send)
+                    Screen.Call -> CallScreen(api, micGranted, requestMic) { screen = Screen.Home }
                     Screen.Tasks -> TasksScreen(state, newTask) { goal ->
                         scope.launch { runCatching { api.task(goal) }; runCatching { api.state() }.onSuccess { state = it } }
                     }
@@ -178,7 +184,7 @@ fun DotApp(prefs: Prefs, api: Api, startVoice: (() -> Unit)?, voiceText: Mutable
 /* ================================================================ home: the screen mirrors the keys under it */
 
 @Composable
-fun HomeScreen(state: DotState, prefs: Prefs, startVoice: (() -> Unit)?, go: (Screen, Boolean) -> Unit) {
+fun HomeScreen(state: DotState, prefs: Prefs, go: (Screen, Boolean) -> Unit) {
     val unseen = state.notes.count { it.id > prefs.lastSeenNote }
     OnKeys { k ->
         when (k) {
@@ -187,8 +193,7 @@ fun HomeScreen(state: DotState, prefs: Prefs, startVoice: (() -> Unit)?, go: (Sc
             AKey.KEYCODE_3 -> go(Screen.Approvals, false)
             AKey.KEYCODE_4 -> go(Screen.Feed, false)
             AKey.KEYCODE_5 -> go(Screen.Tasks, true)
-            AKey.KEYCODE_6, AKey.KEYCODE_0 -> startVoice?.invoke() ?: go(Screen.Chat, false)
-            AKey.KEYCODE_CALL -> go(Screen.Chat, false)
+            AKey.KEYCODE_6, AKey.KEYCODE_0, AKey.KEYCODE_CALL -> go(Screen.Call, false)
             else -> return@OnKeys false
         }
         true
@@ -237,9 +242,7 @@ fun HomeScreen(state: DotState, prefs: Prefs, startVoice: (() -> Unit)?, go: (Sc
         Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
             KeyTile("4", "יומן", Modifier.weight(1f), badge = unseen) { go(Screen.Feed, false) }
             KeyTile("5", "משימה +", Modifier.weight(1f)) { go(Screen.Tasks, true) }
-            KeyTile("6", if (startVoice != null) "דבר" else "כתוב", Modifier.weight(1f)) {
-                startVoice?.invoke() ?: go(Screen.Chat, false)
-            }
+            KeyTile("6", "התקשר", Modifier.weight(1f), hot = true) { go(Screen.Call, false) }
         }
     }
 }
@@ -247,11 +250,11 @@ fun HomeScreen(state: DotState, prefs: Prefs, startVoice: (() -> Unit)?, go: (Sc
 /* ================================================================ conversation */
 
 @Composable
-fun ChatScreen(messages: List<Msg>, sending: Boolean, onSend: (String) -> Unit) {
+fun ChatScreen(messages: List<Msg>, sending: Boolean, live: String, doing: String, onSend: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     val list = rememberLazyListState()
     val fr = remember { FocusRequester() }
-    LaunchedEffect(messages.size, sending) { if (messages.isNotEmpty()) list.animateScrollToItem(0) }
+    LaunchedEffect(messages.size, sending, live.length / 80) { if (messages.isNotEmpty() || sending) list.animateScrollToItem(0) }
     LaunchedEffect(Unit) { delay(150); runCatching { fr.requestFocus() } }
 
     fun submit() {
@@ -263,7 +266,12 @@ fun ChatScreen(messages: List<Msg>, sending: Boolean, onSend: (String) -> Unit) 
             Modifier.weight(1f).fillMaxWidth(), state = list, reverseLayout = true,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            if (sending) item { Typing() }
+            if (sending) item {
+                Column {
+                    if (live.isNotBlank()) MessageView(Msg("dot", live, now()))
+                    Typing(doing)
+                }
+            }
             items(messages.asReversed()) { m -> MessageView(m) }
             if (messages.isEmpty() && !sending) item {
                 Column(Modifier.padding(top = 30.dp)) {
@@ -321,11 +329,11 @@ fun MessageView(m: Msg) {
 }
 
 @Composable
-fun Typing() {
+fun Typing(doing: String = "") {
     Row(Modifier.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Orb("thinking", 22.dp)
         Spacer(Modifier.width(8.dp))
-        BasicText("חושב…", style = T.small)
+        BasicText(doing.ifBlank { "חושב…" }, style = T.small, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

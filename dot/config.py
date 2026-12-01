@@ -58,6 +58,23 @@ class Config:
     notify: dict = field(default_factory=dict)
     telegram: dict = field(default_factory=dict)
     server: dict = field(default_factory=lambda: {"host": "0.0.0.0", "port": 4747})
+    # The full Claude Code harness: permissions, extra approved tools, extra folders
+    harness: dict = field(default_factory=lambda: {
+        "phone_approvals": True,          # every unapproved action -> approval on the phone
+        "permission_mode": "acceptEdits", # file edits inside the workspace are approved automatically
+        "allow": [],                      # extra tools to approve without asking, e.g. "Bash(npm test:*)", "mcp__gmail__search*"
+        "add_dirs": [],                   # extra folders Claude may work in, e.g. "~/Documents"
+        "per_call_cap": 2.0,
+        "session_idle_hours": 2,          # a full-harness conversation continues the same session for 2 hours
+    })
+    # Voice call: speech-to-text on the computer (Whisper) and natural speech (Edge neural voices)
+    voice: dict = field(default_factory=lambda: {
+        "stt_model": "ivrit-ai/whisper-large-v3-turbo-ct2",  # excellent Hebrew; "small" is faster
+        "stt_device": "auto",
+        "language": "he",
+        "tts_voice": "he-IL-HilaNeural",  # or he-IL-AvriNeural
+        "model": "sonnet",                # a fast model for voice; "haiku" uses even less quota
+    })
 
     @property
     def db_path(self) -> Path:

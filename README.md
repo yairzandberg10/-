@@ -115,8 +115,8 @@ The computer is the brain. The apps are just windows onto it, so the phone uses 
 ### Android, built for the Duoqin F22 Pro: `Dot-F22Pro.apk`
 Designed for a 3.54" screen (about 320×480dp) and a physical keypad:
 - **The screen mirrors the keys:** the home screen shows a 3×2 grid laid out like the keypad.
-  `1` chat · `2` tasks · `3` approvals · `4` log · `5` new task · `6`/`0` speak.
-- **Everything is reachable with the D-pad** and has a clear focus ring. The green call key sends a message.
+  `1` chat · `2` tasks · `3` approvals · `4` log · `5` new task · `6`/`0`/green key: **call Dot**.
+- **Everything is reachable with the D-pad** and has a clear focus ring. In a text conversation the green key sends.
 - **Safe approval on a keypad:** `1` has to be pressed twice to approve (so a stray key press can't approve a payment); `3` rejects.
 - **6-digit pairing:** the phone finds the computer on the network by itself; you type only the digits (quick on T9).
 - **No Google Play needed:** notifications through WorkManager every 15 minutes, a small JSON request with no model involved.
@@ -133,6 +133,40 @@ It breathes when idle, circles while thinking, becomes a ring while waiting for 
 Quota is shown as a line with the dot riding along it. The tick at 60% is where background work stops.
 Typefaces: Frank Ruhl Libre (Dot's replies and headings), Assistant (interface text), IBM Plex Mono (numbers).
 All of them are bundled into the apps, with no internet dependency.
+
+
+## A voice call with Dot
+
+Press the green key (or `6` / `0`) on the phone and talk, like a phone call.
+
+```
+phone: records → detects that you've stopped talking (800ms of silence) → sends WAV
+computer: Whisper (ivrit-ai, local, free) → Dot → reply streamed sentence by sentence → neural voice (Hila/Avri)
+phone: plays sentence by sentence → back to listening
+```
+
+- **Low latency:** the first sentence is spoken while Dot is still writing the rest (about 2 seconds in testing).
+- **Speech recognition on the computer:** no Google needed on the phone, and no quota or API is used. The first call downloads the model (~1.6GB) once.
+- **Interrupting:** any key (or a tap on the dot) stops Dot mid-sentence. `*` speaker or earpiece, `#` mute, Back ends the call.
+- When Dot needs a tool (searching, running a command) it says "one moment, I'm checking" and shows what it's doing.
+- If the computer has no speech synthesis, the phone speaks with its own system voice.
+- Voice uses `sonnet` by default (fast). To use less quota: `[voice] model = "haiku"`.
+
+## The full harness: everything Claude Code can do
+
+Requests that need action run through **all of Claude Code**, not a cut-down version:
+all the built-in tools (terminal, files, web, subagents, planning, notebooks, skills), your settings
+(`~/.claude`: skills, plugins, hooks, CLAUDE.md), your MCP servers, slash commands (`/review`, `/your-skill`…),
+and a session that continues for two hours (Claude Code remembers the context, which costs about 10% thanks to caching).
+
+**Permissions reach your phone:** every action that isn't pre-approved (a command, a file outside the folder, sending through a connector)
+becomes an approval on the phone or computer, through `--permission-prompt-tool`. Claude Code waits for your answer.
+Reading, searching and web are approved automatically; you can approve more under `[harness] allow`.
+
+**Real quota:** Claude Code reports the subscription's actual usage (the 5-hour and weekly windows), and the governor works from it.
+That usage includes your usage in claude.ai, so Dot automatically backs off when you're busy.
+
+Plain conversation still goes through the minimal profile (about 1.4K tokens). The full harness wakes only when there's something to do.
 
 ## Settings worth knowing
 

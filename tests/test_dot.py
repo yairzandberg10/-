@@ -27,8 +27,9 @@ class RouterTest(unittest.TestCase):
     def test_routes(self):
         cfg = Config()
         self.assertEqual(route(cfg, "היי").tier, "triage")
-        self.assertEqual(route(cfg, "תבדוק לי את המייל").profile, "connect")
-        self.assertEqual(route(cfg, "חפש באינטרנט מחיר של אייפון").profile, "work")
+        self.assertEqual(route(cfg, "תבדוק לי את המייל").profile, "full")
+        self.assertEqual(route(cfg, "חפש באינטרנט מחיר של אייפון").profile, "full")
+        self.assertEqual(route(cfg, "/review the repo").profile, "full")
         self.assertEqual(route(cfg, "תכנן לי ארכיטקטורה למערכת הזמנות").tier, "heavy")
         r = route(cfg, "/fast explain recursion in depth")
         self.assertEqual((r.tier, r.prompt), ("triage", "explain recursion in depth"))
@@ -37,17 +38,24 @@ class RouterTest(unittest.TestCase):
 
 class CmdTest(unittest.TestCase):
     def test_think_profile_is_minimal(self):
-        c = Claude(Config()).build_cmd("hi", model="haiku", profile="think", system="s")
+        c = Claude(Config()).build_cmd(model="haiku", profile="think", system_file="s")
         for flag in ("--system-prompt-file", "--strict-mcp-config", "--no-session-persistence", "--tools"):
             self.assertIn(flag, c)
         self.assertEqual(c[c.index("--tools") + 1], "")
         self.assertNotIn("--mcp-config", c)
 
-    def test_connect_loads_mcp_only_there(self):
+    def test_full_profile_is_whole_harness(self):
         cfg = Config(); cfg.mcp_config = "/x/mcp.json"
         cl = Claude(cfg)
-        self.assertIn("--mcp-config", cl.build_cmd("x", model="sonnet", profile="connect", system=""))
-        self.assertNotIn("--mcp-config", cl.build_cmd("x", model="sonnet", profile="work", system=""))
+        full = cl.build_cmd(model="sonnet", profile="full", system_file="s", perm_mcp_file="/p.json", resume="abc")
+        self.assertNotIn("--tools", full)              # all built-in tools
+        self.assertNotIn("--setting-sources", full)    # user skills, plugins, hooks, CLAUDE.md
+        self.assertNotIn("--strict-mcp-config", full)  # user's MCP servers too
+        self.assertEqual(full[full.index("--permission-prompt-tool") + 1], "mcp__dot__approve")
+        self.assertIn("/x/mcp.json", full)
+        self.assertEqual(full[full.index("--resume") + 1], "abc")
+        think = cl.build_cmd(model="haiku", profile="think", system_file="s")
+        self.assertNotIn("--mcp-config", think)
 
 
 class ChatTest(unittest.TestCase):
@@ -213,4 +221,78 @@ class ServerTest(unittest.TestCase):
         self.assertIn("ok", post("chat", {"text": "hello"})["reply"])
         s = json.loads(urllib.request.urlopen(base + "state", timeout=5).read())
         self.assertIn(s["mood"], ("idle", "thinking"))
+        srv.shutdown()
+
+
+class HarnessTest(unittest.TestCase):
+    def test_permission_mcp_roundtrip(self):
+        import subprocess, sys, threading
+        dot = make()
+        env = dict(os.environ, DOT_HOME=str(dot.cfg.home), DOT_DB=str(dot.cfg.db_path),
+                   DOT_APPROVAL_TIMEOUT="20", PYTHONPATH=os.getcwd())
+        p = subprocess.Popen([sys.executable, "-m", "dot.permission_mcp"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, text=True, env=env)
+        send = lambda m: (p.stdin.write(json.dumps(m) + "\n"), p.stdin.flush())  # noqa: E731
+        send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        self.assertEqual(json.loads(p.stdout.readline())["result"]["serverInfo"]["name"], "dot")
+        send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "approve", "arguments": {
+            "tool_name": "Bash", "input": {"command": "rm notes.md"}}}})
+
+        def approve_soon():
+            for _ in range(50):
+                r = dot.db.one("SELECT id FROM approvals WHERE status='pending'")
+                if r:
+                    dot.resolve_approval(r["id"], False); return
+                time.sleep(0.1)
+        threading.Thread(target=approve_soon).start()
+        out = json.loads(p.stdout.readline())
+        decision = json.loads(out["result"]["content"][0]["text"])
+        self.assertEqual(decision["behavior"], "deny")
+        p.kill()
+
+    def test_real_rate_limit_drives_pressure(self):
+        dot = make()
+        dot.gov.on_rate_limit({"status": "allowed", "unifiedWindows": {
+            "five_hour": {"utilization": 0.72, "resetsAt": time.time() + 3600},
+            "seven_day": {"utilization": 0.3, "resetsAt": time.time() + 86400}}})
+        self.assertAlmostEqual(dot.gov.pressure(), 0.72)
+        self.assertEqual(dot.gov.decide("sonnet", background=True).action, "defer")
+        dot.gov.on_rate_limit({"status": "rejected", "resetsAt": time.time() + 600})
+        self.assertGreater(dot.gov.blocked_until(), time.time())
+
+    def test_streaming_chat_events(self):
+        dot = make()
+        got = []
+        reply = dot.chat("what is a closure in programming languages", on_event=got.append)
+        self.assertTrue(any(e["t"] == "delta" for e in got))
+        self.assertIn("ok", reply)
+
+
+class VoiceTest(unittest.TestCase):
+    def test_sentence_splitter_streams(self):
+        from dot.voice import Sentences
+        sp = Sentences()
+        out = []
+        for chunk in ["היי, אני ", "מצוין. מה ", "שלומך היום? יש ", "לי **רעיון** קטן"]:
+            out += sp.feed(chunk)
+        out += sp.flush()
+        self.assertEqual(out, ["היי, אני מצוין.", "מה שלומך היום?", "יש לי רעיון קטן"])
+
+    def test_voice_turn_streams_sentences(self):
+        import urllib.request
+        import threading
+        from http.server import ThreadingHTTPServer
+        from dot.server import State, make_handler
+        dot = make()
+        st = State(dot)
+        st.tts.available = lambda: False      # the phone will speak with its own voice
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(st))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/voice",
+                                     data=json.dumps({"text": "tell me something about the weather"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        events = [json.loads(l) for l in urllib.request.urlopen(req, timeout=10).read().decode().splitlines() if l]
+        says = [e["text"] for e in events if e["t"] == "say"]
+        self.assertGreaterEqual(len(says), 2)            # split into sentences
+        self.assertEqual(events[-1]["t"], "done")
         srv.shutdown()

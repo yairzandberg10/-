@@ -94,6 +94,16 @@ class Prefs(ctx: Context) {
 
 class AuthError : IOException("unauthorized")
 
+/** Lets you cut off a call turn mid-way (interrupting Dot) by closing the connection. */
+class Streamer {
+    @Volatile
+    var conn: HttpURLConnection? = null
+
+    fun cancel() {
+        runCatching { conn?.disconnect() }
+    }
+}
+
 class Api(private val prefs: Prefs) {
 
     private fun call(path: String, body: JSONObject? = null, readTimeoutMs: Int = 15_000,
@@ -144,6 +154,46 @@ class Api(private val prefs: Prefs) {
         call("task", JSONObject().put("goal", goal))
         Unit
     }
+
+    /** Streaming: every line is a JSON event (delta / tool / say / heard / done). */
+    private fun stream(path: String, body: ByteArray, contentType: String, streamer: Streamer?,
+                       onEvent: (JSONObject) -> Unit) {
+        val c = URL("http://${prefs.host}/api/$path").openConnection() as HttpURLConnection
+        streamer?.conn = c
+        try {
+            c.connectTimeout = 4_000
+            c.readTimeout = 300_000
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", contentType)
+            c.setRequestProperty("Authorization", "Bearer ${prefs.token}")
+            c.setFixedLengthStreamingMode(body.size)
+            c.outputStream.use { it.write(body) }
+            val code = c.responseCode
+            if (code == 401) throw AuthError()
+            if (code !in 200..299) throw IOException("HTTP $code")
+            c.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                while (true) {
+                    val line = r.readLine() ?: break
+                    if (line.isBlank()) continue
+                    val j = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                    onEvent(j)
+                }
+            }
+        } finally {
+            c.disconnect()
+            streamer?.conn = null
+        }
+    }
+
+    suspend fun chatStream(text: String, onEvent: (JSONObject) -> Unit) = withContext(Dispatchers.IO) {
+        stream("chat?stream=1", JSONObject().put("text", text).toString().toByteArray(Charsets.UTF_8),
+            "application/json; charset=utf-8", null, onEvent)
+    }
+
+    /** One turn of a call: WAV in, sentences (with audio) out. Blocking; call it on an IO thread. */
+    fun voiceTurn(wav: ByteArray, streamer: Streamer, onEvent: (JSONObject) -> Unit) =
+        stream("voice", wav, "audio/wav", streamer, onEvent)
 
     /** Pairing: a 6-digit PIN -> a permanent token. */
     suspend fun pair(host: String, pin: String): Boolean = withContext(Dispatchers.IO) {

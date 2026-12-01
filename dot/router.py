@@ -1,6 +1,6 @@
 """Model and profile routing with no model call: plain regex rules, zero cost.
 
-profile: think (no tools, minimal context) | work (files, terminal, web) | connect (MCP: mail, calendar...)
+profile: think (no tools, minimal context) | full (all of Claude Code: tools, MCP, skills, subagents)
 tier:    triage (haiku) | default (sonnet) | heavy (opus)
 """
 from __future__ import annotations
@@ -40,7 +40,9 @@ def route(cfg: Config, text: str) -> Route:
     for prefix, tr in (("/deep", "heavy"), ("/opus", "heavy"), ("/fast", "triage"), ("/sonnet", "default")):
         if t.lower().startswith(prefix):
             tier, t = tr, t[len(prefix):].strip()
-    profile = "connect" if CONNECT.search(t) else "work" if WORK.search(t) else "think"
+    # an unknown slash command (/review, /some-skill...) goes straight through to Claude Code
+    passthrough = t.startswith("/")
+    profile = "full" if passthrough or CONNECT.search(t) or WORK.search(t) else "think"
     if tier is None:
         if TRIVIAL.search(t) and len(t) < 40:
             tier = "triage"

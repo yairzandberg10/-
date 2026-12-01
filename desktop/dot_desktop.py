@@ -186,6 +186,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    if "--mcp-permission" in sys.argv:
+        # Claude Code launches Dot.exe as an MCP server for permission requests -> approvals on the phone
+        from dot.permission_mcp import serve
+        serve()
+        sys.exit(0)
     if sys.platform == "win32":
         try:  # sharp text on high-DPI displays
             import ctypes

@@ -10,7 +10,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,11 +28,10 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
 
-    private val voiceText = mutableStateOf<String?>(null)
+    private val micGranted = mutableStateOf(false)
 
-    private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        val t = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-        if (!t.isNullOrBlank()) voiceText.value = t
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        micGranted.value = ok
     }
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -48,16 +46,10 @@ class MainActivity : ComponentActivity() {
 
         val prefs = Prefs(this)
         val api = Api(prefs)
-        val canVoice = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).resolveActivity(packageManager) != null
-        setContent { DotApp(prefs, api, if (canVoice) ::startVoice else null, voiceText) }
-    }
-
-    private fun startVoice() {
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "דבר עם דוט")
-        runCatching { voiceLauncher.launch(i) }
+        micGranted.value = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        setContent {
+            DotApp(prefs, api, micGranted.value) { micPermission.launch(Manifest.permission.RECORD_AUDIO) }
+        }
     }
 
     override fun onResume() {

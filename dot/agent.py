@@ -14,6 +14,10 @@ from .memory import Memory, _extract_json
 from .notify import Notifier
 from .router import route
 
+VOICE_STYLE = """
+You are on a live voice call. Answer the way people talk: 1-3 short sentences, no markdown, no lists,
+no emoji, no code blocks. Say numbers and times naturally. If a task will take a while, say so briefly
+("one moment, I'm checking") and then do it."""
 TRIAGE_SYS = "You are a strict triage filter. Output only JSON. Most events do NOT deserve action."
 TASK_PROTOCOL = """
 You are working on a long-running background task in steps. Do a meaningful chunk of work now using your tools.
@@ -34,24 +38,51 @@ class Dot:
         self.gov = Governor(cfg, self.db)
         self.mem = Memory(cfg, self.db)
         self.notify = notifier or Notifier(cfg, self.db)
+        self.activity = ""  # what Claude Code is doing right now (for the apps)
 
     # ------------------------------------------------------------------ core call
     def _call(self, prompt: str, *, model: str, profile: str, purpose: str, background: bool,
-              system: str | None = None, resume: str | None = None) -> Result | None:
+              system: str | None = None, resume: str | None = None, on_event=None,
+              task_id: int | None = None, approval_timeout: int = 600) -> Result | None:
         d = self.gov.decide(model, background=background)
         if d.action == "defer":
             if not background:
                 raise QuotaExhausted(d.reason)
             return None
+
+        def ev(e: dict) -> None:
+            if e.get("t") == "rate":
+                self.gov.on_rate_limit(e.get("info"))
+            elif e.get("t") == "tool":
+                self.activity = e.get("text", "")
+            if on_event:
+                on_event(e)
+
         try:
             r = self.llm.run(prompt, model=d.model, profile=profile, system=system or self.cfg.persona,
-                             resume=resume)
+                             resume=resume, on_event=ev, task_id=task_id, approval_timeout=approval_timeout)
         except QuotaExhausted:
             self.gov.on_quota_hit()
             raise
+        finally:
+            self.activity = ""
         self.gov.record(r, purpose)
         self.gov.on_success()
         return r
+
+    def _session(self, key: str) -> str | None:
+        """A full-harness conversation continues the same Claude Code session while it's active
+        (the prior context costs about 10% thanks to prompt caching), and starts fresh after a long pause."""
+        raw = self.db.kv_get(f"session:{key}")
+        if not raw:
+            return None
+        sid, ts = raw.split("|")
+        idle = float(self.cfg.harness.get("session_idle_hours", 2)) * 3600
+        return sid if time.time() - float(ts) < idle else None
+
+    def _save_session(self, key: str, sid: str | None) -> None:
+        if sid:
+            self.db.kv_set(f"session:{key}", f"{sid}|{time.time()}")
 
     def _context(self, text: str) -> str:
         mems = self.mem.recall(text)
@@ -64,7 +95,7 @@ class Dot:
         return "\n\n".join(parts)
 
     # ------------------------------------------------------------------ chat
-    def chat(self, text: str) -> str:
+    def chat(self, text: str, on_event=None, voice: bool = False) -> str:
         if text.lower().startswith(("remember:", "זכור:", "תזכור:")):
             fact = text.split(":", 1)[1].strip()
             self.mem.add(fact, "preference", importance=3)
@@ -75,16 +106,30 @@ class Dot:
             return f"Opened background task #{tid}. I'll update you when it's done."
 
         rt = route(self.cfg, text)
-        prompt = f"{self._context(rt.prompt)}\n\nuser: {rt.prompt}"
+        system = self.cfg.persona + (VOICE_STYLE if voice else "")
+        model = rt.model
+        if voice and rt.tier != "heavy":
+            model = self.cfg.voice.get("model", model)
+        resume = None
+        if rt.profile == "full":
+            resume = self._session("chat")
+            # within a continuing session Claude Code already holds the context, so only fresh memories are sent
+            prompt = rt.prompt if rt.prompt.startswith("/") else (
+                f"[Dot context]\n{self._context(rt.prompt) if not resume else 'Now: ' + datetime.now().strftime('%A %Y-%m-%d %H:%M')}"
+                f"\n\nuser: {rt.prompt}")
+        else:
+            prompt = f"{self._context(rt.prompt)}\n\nuser: {rt.prompt}"
         key = None
-        if rt.cacheable:
+        if rt.cacheable and not voice:
             key = hashlib.sha256(f"{rt.model}|{rt.prompt.strip().lower()}".encode()).hexdigest()
             hit = self.db.one("SELECT value FROM cache WHERE key=? AND ts>?", (key, time.time() - 86400))
             if hit and not self.mem.recent(2):  # cache only out of conversational context
                 return hit["value"]
         try:
-            r = self._call(prompt, model=rt.model, profile=rt.profile, purpose=f"chat:{rt.tier}",
-                           background=False)
+            r = self._call(prompt, model=model, profile=rt.profile, purpose=f"{'voice' if voice else 'chat'}:{rt.tier}",
+                           background=False, system=system, resume=resume, on_event=on_event)
+            if rt.profile == "full":
+                self._save_session("chat", r.session_id)
         except QuotaExhausted as e:
             return f"⏳ The subscription quota is used up right now ({e}). I'll pick up where I left off when it frees up."
         except LLMError as e:
@@ -192,7 +237,7 @@ class Dot:
 
     def _step(self, t) -> int:
         rt = route(self.cfg, t["goal"])
-        profile = rt.profile if rt.profile != "think" else "work"
+        profile = "full"
         first = t["steps"] == 0
         prompt = (f"{self._context(t['goal'])}\n\nTASK #{t['id']}: {t['goal']}\n" if first else
                   f"Continue task #{t['id']}. Notes: {t['notes'][-1500:]}\n")
@@ -200,7 +245,7 @@ class Dot:
         model = t["model"] or rt.model
         try:
             r = self._call(prompt, model=model, profile=profile, purpose=f"task:{t['id']}", background=True,
-                           resume=t["session_id"])
+                           resume=t["session_id"], task_id=t["id"], approval_timeout=1800)
         except (QuotaExhausted, LLMError) as e:
             self.db.x("UPDATE tasks SET notes=notes||?, updated=? WHERE id=?",
                       (f"\n[error] {e}", time.time(), t["id"]))
@@ -242,6 +287,11 @@ class Dot:
         if not a or a["status"] != "pending":
             return "No such pending approval."
         self.db.x("UPDATE approvals SET status=? WHERE id=?", ("approved" if approve else "rejected", aid))
+        word = "granted" if approve else "rejected"
+        t = self.db.one("SELECT status FROM tasks WHERE id=?", (a["task_id"],)) if a["task_id"] else None
+        if not t or t["status"] != "waiting_approval":
+            # live approval: Claude Code is waiting on it right now (permission_mcp) and continues on its own
+            return f"Approval #{aid} {word}."
         verdict = ("APPROVED by user - you may now perform exactly this action: " if approve
                    else "REJECTED by user - do not do this; find another way or finish: ")
         self.db.x("UPDATE tasks SET status='running', updated=?, notes=notes||? WHERE id=?",

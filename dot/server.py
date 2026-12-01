@@ -9,8 +9,10 @@ Security:
 """
 from __future__ import annotations
 
+import base64
 import hmac
 import json
+import queue
 import mimetypes
 import secrets
 import socket
@@ -26,9 +28,17 @@ WEB = Path(__file__).parent / "web"
 DISCOVERY_PORT = 47474
 
 
+KNOWN_COMMANDS = {"/help", "/start", "/usage", "/tasks", "/approve", "/reject", "/approvals", "/resume",
+                  "/memory", "/forget", "/events"}
+
+
 class State:
     def __init__(self, dot: Dot):
+        from .voice import STT, TTS
         self.dot = dot
+        self.stt = STT(dot.cfg)
+        self.tts = TTS(dot.cfg)
+        self.stt.warm()
         self.busy = 0
         self.lock = threading.Lock()
         self.pin: tuple[str, float] | None = None
@@ -68,8 +78,86 @@ class State:
                 "SELECT id, goal, status, steps, max_steps, result, updated FROM tasks ORDER BY updated DESC LIMIT 20")],
             "notes": [dict(x) for x in db.all(
                 "SELECT id, ts, title, body, priority FROM notes WHERE id>? ORDER BY id DESC LIMIT 30", (since,))],
+            "activity": self.dot.activity,
+            "real": r.get("real"),
+            "voice": {"stt": self.stt.available(), "tts": self.tts.available()},
             "now": time.time(),
         }
+
+    # ------------------------------------------------------------------ streamed conversation
+    def run_streamed(self, text: str, write, voice: bool = False, audio: bytes | None = None) -> None:
+        """Runs one turn and writes NDJSON events: heard / delta / tool / say / done."""
+        from .voice import Sentences
+        if audio is not None:
+            if not self.stt.available():
+                write({"t": "error", "text": "Speech recognition isn't installed on the computer: pip install faster-whisper"})
+                return
+            text = self.stt.transcribe(audio)
+            write({"t": "heard", "text": text})
+            if not text.strip():
+                write({"t": "done", "reply": "", "mood": self.mood()})
+                return
+        q: queue.Queue = queue.Queue()
+        split = Sentences()
+        spoken = {"n": 0, "filler": False}
+
+        def on_event(e: dict) -> None:
+            if e["t"] == "delta":
+                if voice:
+                    for sent in split.feed(e["text"]):
+                        q.put(("say", sent))
+                else:
+                    q.put(("delta", e["text"]))
+            elif e["t"] == "tool":
+                q.put(("tool", e["text"]))
+
+        def work() -> None:
+            with self.lock:
+                self.busy += 1
+            try:
+                from .cli import command
+                if text.startswith("/") and text.split()[0].lower() in KNOWN_COMMANDS:
+                    reply = command(self.dot, text)
+                else:
+                    reply = self.dot.chat(text, on_event=on_event, voice=voice)
+            except Exception as ex:
+                reply = f"Error: {ex}"
+            finally:
+                with self.lock:
+                    self.busy -= 1
+            if voice:
+                for sent in split.flush():
+                    q.put(("say", sent))
+            q.put(("end", reply))
+
+        threading.Thread(target=work, daemon=True).start()
+        while True:
+            kind, val = q.get()
+            if kind == "say":
+                spoken["n"] += 1
+                write(self._say(val, voice))
+            elif kind == "delta":
+                write({"t": "delta", "text": val})
+            elif kind == "tool":
+                if voice and not spoken["filler"]:
+                    spoken["filler"] = True
+                    write(self._say("רגע, אני בודק.", voice))
+                write({"t": "tool", "text": val})
+            elif kind == "end":
+                if voice and spoken["n"] == 0 and val:
+                    from .voice import _clean
+                    write(self._say(_clean(val)[:600], voice))
+                write({"t": "done", "reply": val, "mood": self.mood()})
+                return
+
+    def _say(self, sentence: str, voice: bool) -> dict:
+        ev = {"t": "say", "text": sentence}
+        if voice and self.tts.available():
+            audio = self.tts.synth(sentence)
+            if audio:
+                ev["audio"] = base64.b64encode(audio).decode()
+                ev["mime"] = "audio/mpeg"
+        return ev
 
 
 def make_handler(st: State):
@@ -140,8 +228,36 @@ def make_handler(st: State):
             self.wfile.write(b)
 
         # ---------- POST ----------
+        def _stream_start(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def write(ev: dict) -> None:
+                try:
+                    self.wfile.write((json.dumps(ev, ensure_ascii=False) + "\n").encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return write
+
         def do_POST(self):
             u = urlparse(self.path)
+            if u.path == "/api/voice":
+                if not self._authed():
+                    return self._json(401, {"error": "unauthorized"})
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > 8_000_000:
+                    return self._json(400, {"error": "bad audio"})
+                raw = self.rfile.read(n)
+                write = self._stream_start()
+                if (self.headers.get("Content-Type") or "").startswith("application/json"):
+                    st.run_streamed(str(json.loads(raw or b"{}").get("text", "")), write, voice=True)
+                else:
+                    st.run_streamed("", write, voice=True, audio=raw)
+                return
             d = self._body()
             if u.path == "/api/pair":
                 pin = str(d.get("pin", ""))
@@ -162,6 +278,9 @@ def make_handler(st: State):
                 text = str(d.get("text", "")).strip()[:8000]
                 if not text:
                     return self._json(400, {"error": "empty"})
+                if parse_qs(u.query).get("stream") == ["1"]:
+                    st.run_streamed(text, self._stream_start())
+                    return
                 with st.lock:
                     st.busy += 1
                 try:

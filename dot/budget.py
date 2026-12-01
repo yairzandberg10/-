@@ -8,6 +8,7 @@ Principles:
 """
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 
@@ -40,10 +41,43 @@ class Governor:
         b = self.cfg.budget.window_budget
         return min(b, float(learned)) if learned else b
 
+    def real(self) -> dict | None:
+        """The subscription's real usage as reported by Claude Code (rate_limit_event). None if stale."""
+        raw = self.db.kv_get("rate_limit")
+        if not raw:
+            return None
+        try:
+            d = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        now = time.time()
+        w5 = (d.get("unifiedWindows") or {}).get("five_hour") or {}
+        w7 = (d.get("unifiedWindows") or {}).get("seven_day") or {}
+        out = {}
+        if w5 and float(w5.get("resetsAt") or 0) > now:
+            out["five_hour"] = float(w5.get("utilization") or 0)
+            out["five_hour_reset"] = float(w5.get("resetsAt"))
+        if w7 and float(w7.get("resetsAt") or 0) > now:
+            out["seven_day"] = float(w7.get("utilization") or 0)
+            out["seven_day_reset"] = float(w7.get("resetsAt"))
+        return out or None
+
     def pressure(self) -> float:
-        """0..1+ : how much of the window is used up."""
+        """0..1+ : how much of the window is used up. Uses the subscription's real numbers when available
+        (which also include your usage in claude.ai / Claude Code, so Dot backs off when you're busy)."""
+        r = self.real()
+        if r:
+            return max(r.get("five_hour", 0), r.get("seven_day", 0))
         wb = self.window_budget()
         return max(self.spent() / wb if wb else 1.0, self.spent(24 * 7) / self.cfg.budget.weekly_budget)
+
+    def on_rate_limit(self, info: dict | None) -> None:
+        if not info:
+            return
+        info = dict(info, _ts=time.time())
+        self.db.kv_set("rate_limit", json.dumps(info))
+        if info.get("status") not in (None, "allowed", "allowed_warning") and info.get("resetsAt"):
+            self.db.kv_set("quota_block_until", str(float(info["resetsAt"])))
 
     def blocked_until(self) -> float:
         return float(self.db.kv_get("quota_block_until", "0"))
@@ -83,7 +117,9 @@ class Governor:
                    r.cache_write, r.cost_usd))
 
     def on_quota_hit(self, backoff_minutes: int = 30) -> None:
-        """Hit the real limit: block for a while and learn the ceiling."""
+        """Hit the real limit: block until the reported reset (or back off) and learn the ceiling."""
+        if self.blocked_until() > time.time():
+            return  # the CLI already told us exactly when it resets
         spent = self.spent()
         if spent > 0:
             self.db.kv_set("learned_window_ceiling", f"{spent * 0.9:.4f}")
@@ -100,7 +136,8 @@ class Governor:
         rows = self.db.all("SELECT model, purpose, COUNT(*) n, SUM(cost_usd) c FROM ledger WHERE ts>=? "
                            "GROUP BY model, purpose ORDER BY c DESC",
                            (time.time() - 3600 * self.cfg.budget.window_hours,))
-        return {"window_spent": round(self.spent(), 4), "window_budget": round(self.window_budget(), 4),
+        return {"real": self.real(),
+                "window_spent": round(self.spent(), 4), "window_budget": round(self.window_budget(), 4),
                 "week_spent": round(self.spent(24 * 7), 4), "pressure": round(self.pressure(), 3),
                 "blocked_until": self.blocked_until(),
                 "breakdown": [dict(r) for r in rows]}

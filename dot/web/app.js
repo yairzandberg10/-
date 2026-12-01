@@ -62,11 +62,36 @@ async function send(text) {
   busy = true;
   addMsg("user", text);
   const t = document.createElement("div");
-  t.className = "typing"; t.innerHTML = "<i></i><i></i><i></i>";
+  t.className = "typing"; t.innerHTML = "<i></i><i></i><i></i><span class='doing'></span>";
   $("#chatLog").append(t); scrollDown(); setMood("thinking");
+  let el = null, acc = "", final = null;
   try {
-    const r = await api("chat", { text: (text.startsWith("/") ? "" : tier) + text });
-    t.remove(); addMsg("dot", r.reply);
+    const h = { "Content-Type": "application/json" };
+    if (TOKEN) h.Authorization = "Bearer " + TOKEN;
+    const r = await fetch("/api/chat?stream=1", { method: "POST", headers: h, body: JSON.stringify({ text: (text.startsWith("/") ? "" : tier) + text }) });
+    if (!r.ok || !r.body) throw new Error(r.status);
+    const reader = r.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const e = JSON.parse(line);
+        if (e.t === "delta") {
+          acc += e.text;
+          if (!el) { el = addMsg("dot", ""); $("#chatLog").append(t); }
+          $(".body", el).innerHTML = md(acc); scrollDown();
+        } else if (e.t === "tool") {
+          $(".doing", t).textContent = e.text; $("#moodText").textContent = e.text; scrollDown();
+        } else if (e.t === "done") final = e.reply;
+      }
+    }
+    t.remove();
+    if (el) $(".body", el).innerHTML = md(final || acc); else addMsg("dot", final || "…");
   } catch (e) {
     t.remove(); addMsg("dot", "לא הצלחתי להגיע לדוט (" + e.message + ").", undefined, "err");
   }
@@ -106,6 +131,7 @@ function setMood(m) { $("#orb").dataset.mood = m; $("#moodText").textContent = m
 function render(s) {
   state = s;
   if (!busy) setMood(s.mood);
+  if (s.activity && !busy) $("#moodText").textContent = s.activity;
   // quota
   const p = Math.min(s.usage.pressure, 1);
   $("#qFill").style.width = $("#qDot").style.insetInlineStart = (p * 100).toFixed(1) + "%";
