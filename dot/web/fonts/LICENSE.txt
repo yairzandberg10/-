@@ -1,0 +1,2 @@
+Frank Ruhl Libre, Assistant and IBM Plex Mono are licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+Files taken from the @fontsource npm packages. The Android copies in android/app/src/main/res/font are the same fonts, converted to TTF.

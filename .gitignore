@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.dot/
+*.db
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+dist/
+build/
+desktop/dot.ico
+*.spec

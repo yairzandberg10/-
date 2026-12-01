@@ -1,0 +1,78 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python -m unittest discover tests -v
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: echo "::add-matcher::.github/kotlin-matcher.json"
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --console=plain
+          cp app/build/outputs/apk/release/app-release.apk ../Dot-F22Pro.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: Dot-Android, path: Dot-F22Pro.apk }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Build Dot.exe
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pywebview pystray pillow pyinstaller faster-whisper edge-tts
+          python desktop/make_icon.py
+          python -m PyInstaller --noconfirm --onedir --windowed --name Dot --icon desktop/dot.ico `
+            --paths . --add-data "dot/web;dot/web" `
+            --hidden-import dot.channels.telegram --hidden-import dot.permission_mcp --hidden-import dot.voice `
+            --hidden-import pystray._win32 --hidden-import edge_tts `
+            --collect-all faster_whisper --collect-all ctranslate2 --collect-data edge_tts `
+            desktop/dot_desktop.py
+      - name: Smoke test (backend starts inside the bundle)
+        shell: pwsh
+        run: |
+          $env:DOT_HOME = "$env:RUNNER_TEMP\dothome"
+          python -c "import sys; sys.path.insert(0,'.'); from dot import config; from dot.agent import Dot; from dot.server import serve; d=Dot(config.load()); h,_=serve(d,'127.0.0.1',4799); import urllib.request,time; time.sleep(1); print(urllib.request.urlopen('http://127.0.0.1:4799/api/ping').read())"
+          # the permission MCP inside the exe answers the MCP handshake over pipes
+          $init = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}'
+          $out = $init | & .\dist\Dot\Dot.exe --mcp-permission | Select-Object -First 1
+          Write-Output "MCP: $out"
+          if ($out -notmatch '"serverInfo"') { throw "permission MCP inside Dot.exe did not answer" }
+      - name: Zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/Dot -DestinationPath Dot-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: Dot-Windows, path: Dot-Windows.zip }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [core-tests, android, windows]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with: { files: "out/*" }

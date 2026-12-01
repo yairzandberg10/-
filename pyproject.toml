@@ -1,0 +1,19 @@
+[project]
+name = "dot-agent"
+version = "0.1.0"
+description = "Always-on personal agent on top of a Claude subscription (Claude Code CLI), no API key"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+dot = "dot.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["dot", "dot.channels"]
+
+[tool.setuptools.package-data]
+dot = ["web/*", "web/fonts/*"]
