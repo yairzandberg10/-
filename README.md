@@ -74,6 +74,8 @@ git clone <repo> && cd <repo>
 python3 -m dot init          # creates ~/.dot/dot.toml with examples
 python3 -m dot chat          # conversation
 python3 -m dot daemon        # always-on mode (keep it running with systemd/tmux/launchd)
+python3 -m dot serve         # always-on mode + API for the apps (port 4747)
+python3 -m dot pair          # pairing code for the phone
 ```
 
 Useful commands:
@@ -89,6 +91,48 @@ your `chat_id`. Put that in the config too, and from then on only you can talk t
 
 Connectors: create an MCP file (`~/.dot/mcp.json`) in the standard Claude Code format and point to it with `mcp_config`.
 It loads only for requests the router recognises as mail, calendar or similar.
+
+
+## Apps
+
+```
+ ┌──────────── Windows 11 PC (Dot.exe) ────────────┐        ┌──── Duoqin F22 Pro ────┐
+ │ window (WebView2) + tray icon + toast notes      │  Wi-Fi │ Android app (Compose)  │
+ │ Dot itself: daemon + triggers + claude -p        │◄──────►│ T9 keys / touch / voice│
+ │ local API :4747  ·  UDP discovery :47474         │  JSON  │ polls every 15 min     │
+ └──────────────────────────────────────────────────┘        └────────────────────────┘
+```
+
+The computer is the brain. The apps are just windows onto it, so the phone uses almost no battery and needs no Google services.
+
+### Windows 11: `Dot.exe`
+- One file. Download it from the GitHub Actions artifacts (or from a Release), or build it yourself with `desktop\build_windows.bat`.
+- Requirements: [Claude Code](https://claude.com/claude-code) installed on the computer and logged in to your subscription.
+- Closing the window doesn't stop Dot. It keeps running in the tray, and right-click → "Start with Windows" launches it automatically.
+- The native title bar is recoloured to the app's colours (Windows 11 DWM), and notifications arrive as Windows toasts.
+- Keyboard: `Ctrl+1..5` switch screens, `Enter` sends, `A`/`R` approve or reject.
+
+### Android, built for the Duoqin F22 Pro: `Dot-F22Pro.apk`
+Designed for a 3.54" screen (about 320×480dp) and a physical keypad:
+- **The screen mirrors the keys:** the home screen shows a 3×2 grid laid out like the keypad.
+  `1` chat · `2` tasks · `3` approvals · `4` log · `5` new task · `6`/`0` speak.
+- **Everything is reachable with the D-pad** and has a clear focus ring. The green call key sends a message.
+- **Safe approval on a keypad:** `1` has to be pressed twice to approve (so a stray key press can't approve a payment); `3` rejects.
+- **6-digit pairing:** the phone finds the computer on the network by itself; you type only the digits (quick on T9).
+- **No Google Play needed:** notifications through WorkManager every 15 minutes, a small JSON request with no model involved.
+- Install: copy the APK to the phone and allow installation from unknown sources.
+
+### Pairing
+1. Run Dot.exe on the computer → "Connect phone" → a 6-digit code appears (valid for 5 minutes).
+2. Open Dot on the phone, pick the computer that was found, and type the code.
+3. Away from home: install [Tailscale](https://tailscale.com) on both and type the computer's Tailscale address.
+
+### Design
+Ink and paper, with a single colour that carries meaning: the vermilion dot, which is Dot itself.
+It breathes when idle, circles while thinking, becomes a ring while waiting for you, and greys out while the quota recovers.
+Quota is shown as a line with the dot riding along it. The tick at 60% is where background work stops.
+Typefaces: Frank Ruhl Libre (Dot's replies and headings), Assistant (interface text), IBM Plex Mono (numbers).
+All of them are bundled into the apps, with no internet dependency.
 
 ## Settings worth knowing
 

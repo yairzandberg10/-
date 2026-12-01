@@ -38,7 +38,7 @@ class RouterTest(unittest.TestCase):
 class CmdTest(unittest.TestCase):
     def test_think_profile_is_minimal(self):
         c = Claude(Config()).build_cmd("hi", model="haiku", profile="think", system="s")
-        for flag in ("--system-prompt", "--strict-mcp-config", "--no-session-persistence", "--tools"):
+        for flag in ("--system-prompt-file", "--strict-mcp-config", "--no-session-persistence", "--tools"):
             self.assertIn(flag, c)
         self.assertEqual(c[c.index("--tools") + 1], "")
         self.assertNotIn("--mcp-config", c)
@@ -182,3 +182,35 @@ class MemoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerTest(unittest.TestCase):
+    def test_pair_and_auth(self):
+        import urllib.request
+        import urllib.error
+        from dot.server import State, make_handler
+        from http.server import ThreadingHTTPServer
+        import threading
+        dot = make()
+        st = State(dot)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(st))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}/api/"
+
+        def post(path, body, token=None):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST",
+                                         headers={"Authorization": f"Bearer {token}"} if token else {})
+            return json.loads(urllib.request.urlopen(req, timeout=5).read())
+
+        pin = post("pair/new", {})["pin"]
+        self.assertEqual(len(pin), 6)
+        with self.assertRaises(urllib.error.HTTPError):
+            post("pair", {"pin": "000000" if pin != "000000" else "111111"})
+        tok = post("pair", {"pin": pin})["token"]
+        self.assertEqual(tok, st.token())
+        with self.assertRaises(urllib.error.HTTPError):   # PIN is single-use
+            post("pair", {"pin": pin})
+        self.assertIn("ok", post("chat", {"text": "hello"})["reply"])
+        s = json.loads(urllib.request.urlopen(base + "state", timeout=5).read())
+        self.assertIn(s["mood"], ("idle", "thinking"))
+        srv.shutdown()

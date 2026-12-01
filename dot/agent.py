@@ -33,7 +33,7 @@ class Dot:
         self.llm = llm or Claude(cfg)
         self.gov = Governor(cfg, self.db)
         self.mem = Memory(cfg, self.db)
-        self.notify = notifier or Notifier(cfg)
+        self.notify = notifier or Notifier(cfg, self.db)
 
     # ------------------------------------------------------------------ core call
     def _call(self, prompt: str, *, model: str, profile: str, purpose: str, background: bool,

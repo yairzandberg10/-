@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 
 from .config import Config
@@ -48,20 +49,31 @@ class Result:
 class Claude:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        self.bin = os.environ.get("DOT_CLAUDE_BIN") or shutil.which("claude") or "claude"
+        self.bin = os.environ.get("DOT_CLAUDE_BIN") or self._find_bin()
         self.fake = os.environ.get("DOT_FAKE_LLM") == "1"
 
+    @staticmethod
+    def _find_bin() -> str:
+        if os.name == "nt":  # Windows: prefer the native exe over claude.cmd (cmd.exe mangles arguments)
+            for c in (os.path.expanduser(r"~\.local\bin\claude.exe"), shutil.which("claude.exe")):
+                if c and os.path.exists(c):
+                    return c
+        return shutil.which("claude") or "claude"
+
     def build_cmd(self, prompt: str, *, model: str, profile: str, system: str,
-                  resume: str | None = None, json_schema_hint: bool = False) -> list[str]:
-        c = [self.bin, "-p", prompt, "--output-format", "json", "--model", model,
+                  resume: str | None = None, system_file: str | None = None) -> list[str]:
+        # The prompt goes in through stdin and the system prompt through a file, so Windows
+        # cmd.exe never mangles Hebrew, newlines or special characters such as & | < >
+        sysf = system_file or system
+        c = [self.bin, "-p", "--output-format", "json", "--model", model,
              "--fallback-model", self.cfg.models.fallback if model != self.cfg.models.fallback else self.cfg.models.default,
              "--max-budget-usd", str(self.cfg.budget.per_call_cap)]
         if profile == "think":
             # Minimal context: replace the system prompt, no tools, no MCP, no settings, no saved session
-            c += ["--system-prompt", system, "--tools", THINK_TOOLS, "--strict-mcp-config",
+            c += ["--system-prompt-file", sysf, "--tools", THINK_TOOLS, "--strict-mcp-config",
                   "--setting-sources", "", "--no-session-persistence"]
         else:
-            c += ["--append-system-prompt", system, "--tools", WORK_TOOLS,
+            c += ["--append-system-prompt-file", sysf, "--tools", WORK_TOOLS,
                   "--allowedTools", WORK_TOOLS, "--disallowedTools", *ALWAYS_DENY,
                   "--permission-mode", "acceptEdits", "--setting-sources", ""]
             if profile == "connect" and self.cfg.mcp_config:
@@ -76,13 +88,24 @@ class Claude:
             resume: str | None = None, timeout: int = 600) -> Result:
         if self.fake:
             return self._fake(prompt, model)
-        cmd = self.build_cmd(prompt, model=model, profile=profile, system=system or self.cfg.persona,
-                             resume=resume)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8",
+                                         dir=self.cfg.home) as f:
+            f.write(system or self.cfg.persona)
+            sysfile = f.name
+        cmd = self.build_cmd(prompt, model=model, profile=profile, system="", resume=resume,
+                             system_file=sysfile)
         cwd = str(self.cfg.workdir) if profile != "think" else str(self.cfg.home)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # Windows: no black console window flashes up
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+            p = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout, cwd=cwd, creationflags=flags)
         except subprocess.TimeoutExpired as e:
             raise LLMError(f"timeout after {timeout}s") from e
+        finally:
+            try:
+                os.unlink(sysfile)
+            except OSError:
+                pass
         out = p.stdout.strip()
         try:
             d = json.loads(out.splitlines()[-1]) if out else {}

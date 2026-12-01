@@ -57,6 +57,7 @@ class Config:
     triggers: list[dict] = field(default_factory=list)
     notify: dict = field(default_factory=dict)
     telegram: dict = field(default_factory=dict)
+    server: dict = field(default_factory=lambda: {"host": "0.0.0.0", "port": 4747})
 
     @property
     def db_path(self) -> Path:

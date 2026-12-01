@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dot</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="me">
+      <div class="orb" id="orb" data-mood="idle"><i></i></div>
+      <div>
+        <div class="name">דוט</div>
+        <div class="mood" id="moodText">פנוי</div>
+      </div>
+    </div>
+
+    <nav id="nav">
+      <button data-view="chat" class="on">שיחה<kbd>1</kbd></button>
+      <button data-view="tasks">משימות<span class="count" id="cTasks"></span><kbd>2</kbd></button>
+      <button data-view="approvals">אישורים<span class="count hot" id="cAppr"></span><kbd>3</kbd></button>
+      <button data-view="feed">יומן<span class="count" id="cFeed"></span><kbd>4</kbd></button>
+      <button data-view="memory">זיכרון<kbd>5</kbd></button>
+    </nav>
+
+    <div class="quota" title="Share of the current 5-hour window used">
+      <div class="qhead"><span>מכסה</span><span class="mono" id="qNum">—</span></div>
+      <div class="qline"><span class="qfill" id="qFill"></span><span class="qdot" id="qDot"></span>
+        <span class="qmark" style="inset-inline-start:60%" title="Background work stops here"></span></div>
+      <div class="qfoot"><span>חלון 5 שעות</span><span class="mono" id="qWeek"></span></div>
+    </div>
+
+    <button class="pairbtn" id="pairBtn"><span class="ph"></span>חיבור טלפון</button>
+  </aside>
+
+  <main>
+    <!-- conversation -->
+    <section class="view on" id="v-chat">
+      <div class="scroll" id="chatScroll">
+        <div class="col" id="chatLog">
+          <div class="empty" id="chatEmpty">
+            <h1>מה על הלב?</h1>
+            <p>אני זוכר, עובד ברקע, ומעיר אותך רק כשיש סיבה.</p>
+            <div class="hints">
+              <button data-fill="משימה: ">משימה: … <small>תהליך ארוך ברקע</small></button>
+              <button data-fill="זכור: ">זכור: … <small>שמירה לזיכרון</small></button>
+              <button data-fill="/deep ">/deep … <small>חשיבה עמוקה</small></button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <form class="composer" id="composer">
+        <div class="tier" id="tier" role="radiogroup" aria-label="Model tier">
+          <button type="button" data-tier="" class="on">אוטו</button>
+          <button type="button" data-tier="/fast ">מהיר</button>
+          <button type="button" data-tier="/sonnet ">רגיל</button>
+          <button type="button" data-tier="/deep ">עמוק</button>
+        </div>
+        <div class="field">
+          <textarea id="input" rows="1" placeholder="כתוב לדוט…" autocomplete="off"></textarea>
+          <button class="send" id="send" aria-label="Send"><i></i></button>
+        </div>
+      </form>
+    </section>
+
+    <!-- tasks -->
+    <section class="view" id="v-tasks">
+      <div class="scroll"><div class="col">
+        <header class="vh"><h2>משימות</h2><p>עבודה ארוכה, צעד אחד בכל פעם, כדי לא לשרוף מכסה.</p></header>
+        <form class="inline" id="taskForm"><input id="taskInput" placeholder="משימה חדשה…"><button>פתח</button></form>
+        <ol class="tasks" id="taskList"></ol>
+      </div></div>
+    </section>
+
+    <!-- approvals -->
+    <section class="view" id="v-approvals">
+      <div class="scroll"><div class="col">
+        <header class="vh"><h2>אישורים</h2><p>דוט לא שולח, לא מוחק ולא משלם בלי שתגיד כן.</p></header>
+        <div id="apprList"></div>
+      </div></div>
+    </section>
+
+    <!-- feed -->
+    <section class="view" id="v-feed">
+      <div class="scroll"><div class="col">
+        <header class="vh"><h2>יומן</h2><p>מה דוט שם לב אליו בזמן שלא הסתכלת.</p></header>
+        <ol class="feed" id="feedList"></ol>
+      </div></div>
+    </section>
+
+    <!-- memory -->
+    <section class="view" id="v-memory">
+      <div class="scroll"><div class="col">
+        <header class="vh"><h2>זיכרון</h2><p>מה שדוט יודע עליך. נשמר רק במחשב הזה.</p></header>
+        <form class="inline" id="memForm"><input id="memInput" placeholder="משהו שכדאי שאזכור…"><button>זכור</button></form>
+        <ul class="mem" id="memList"></ul>
+      </div></div>
+    </section>
+  </main>
+</div>
+
+<!-- pairing -->
+<div class="overlay" id="pair" hidden>
+  <div class="sheet">
+    <div class="orb big" data-mood="idle"><i></i></div>
+    <h2>חיבור טלפון</h2>
+    <p>פתח את דוט בטלפון ולחץ <b>חפש</b>, ואז הקש את הקוד:</p>
+    <div class="pin mono" id="pinCode">······</div>
+    <div class="pinbar"><span id="pinBar"></span></div>
+    <p class="small">או חבר ידנית לכתובת <span class="mono" id="pinAddr"></span></p>
+    <button class="ghost" id="pairClose">סגור <kbd>Esc</kbd></button>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

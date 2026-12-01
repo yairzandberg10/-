@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS cache (
     value TEXT NOT NULL
 );
 
+-- notification feed (the apps read it by polling, with no Google push service needed)
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    priority INTEGER DEFAULT 1,
+    seen INTEGER DEFAULT 0
+);
+
 -- general state (trigger fingerprints, last run times)
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,

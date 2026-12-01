@@ -63,18 +63,28 @@ def command(dot: Dot, line: str) -> str:
     return dot.chat(line)  # /fast /deep /sonnet go through the router
 
 
-def run_daemon(dot: Dot) -> None:
-    stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+def run_daemon(dot: Dot, serve_api: bool = False, stop: threading.Event | None = None,
+               quiet: bool = False) -> None:
+    stop = stop or threading.Event()
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    if serve_api:
+        from .server import serve
+        port = int(dot.cfg.server.get("port", 4747))
+        serve(dot, dot.cfg.server.get("host", "0.0.0.0"), port, stop)
+        if not quiet:
+            print(f"API: http://127.0.0.1:{port}  (pair the phone from the desktop app or: dot pair)")
     if dot.cfg.telegram.get("token"):
         from .channels.telegram import TelegramChannel
         threading.Thread(target=TelegramChannel(dot).loop, args=(stop,), daemon=True).start()
-        print("Telegram: on")
-    print(f"Dot daemon running. Tick every {dot.cfg.daemon.tick_seconds}s. Ctrl+C to stop.")
+        if not quiet:
+            print("Telegram: on")
+    if not quiet:
+        print(f"Dot daemon running. Tick every {dot.cfg.daemon.tick_seconds}s. Ctrl+C to stop.")
     try:
         while not stop.is_set():
             s = dot.tick()
-            if any(v for v in s.values()):
+            if any(v for v in s.values()) and not quiet:
                 print(time.strftime("%H:%M:%S"), json.dumps(s))
             stop.wait(dot.cfg.daemon.tick_seconds)
     except KeyboardInterrupt:
@@ -88,6 +98,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("chat")
     a = sub.add_parser("ask"); a.add_argument("text", nargs="+")
     sub.add_parser("daemon")
+    sub.add_parser("serve")
+    sub.add_parser("pair")
     sub.add_parser("tick")
     t = sub.add_parser("task"); t.add_argument("goal", nargs="+")
     for c in ("approve", "reject", "resume"):
@@ -105,6 +117,14 @@ def main(argv: list[str] | None = None) -> None:
         print(dot.chat(" ".join(args.text)))
     elif args.cmd == "daemon":
         run_daemon(dot)
+    elif args.cmd == "serve":
+        run_daemon(dot, serve_api=True)
+    elif args.cmd == "pair":
+        import urllib.request
+        port = int(dot.cfg.server.get("port", 4747))
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/pair/new", data=b"{}", method="POST")
+        d = json.loads(urllib.request.urlopen(req, timeout=5).read())
+        print(f"Pairing code: {d['pin']}  (valid for 5 minutes)\nAddresses: {', '.join(d['ips'])}  port {d['port']}")
     elif args.cmd == "tick":
         print(json.dumps(dot.tick()))
     elif args.cmd == "task":

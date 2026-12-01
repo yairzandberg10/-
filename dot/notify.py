@@ -13,8 +13,9 @@ from .config import Config
 
 
 class Notifier:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, db=None):
         self.cfg = cfg
+        self.db = db
         self.log = cfg.home / "notifications.log"
         self.outbox: list[str] = []  # for tests and the CLI
 
@@ -26,6 +27,9 @@ class Notifier:
     def send(self, title: str, body: str, priority: int = 1) -> None:
         msg = f"{title}\n{body}".strip()
         self.outbox.append(msg)
+        if self.db is not None:
+            self.db.x("INSERT INTO notes(ts,title,body,priority) VALUES(?,?,?,?)",
+                      (time.time(), title, body, priority))
         with open(self.log, "a", encoding="utf-8") as f:
             f.write(f"[{time.ctime()}] {msg}\n\n")
         if priority < 2 and self.quiet():
