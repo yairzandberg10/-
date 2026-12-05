@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">סייר הקבצים</string>
+    <string name="viewer_name">מציג קבצים</string>
+    <string name="installer_name">מתקין APK</string>
+</resources>
